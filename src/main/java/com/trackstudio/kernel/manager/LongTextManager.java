@@ -143,7 +143,7 @@ public class LongTextManager extends KernelManager {
 
             StringBuilder result = new StringBuilder(10000);
             result.append(text);
-            List<String> values = hu.getList("select l.value from com.trackstudio.model.Longtext l where l.reference=? order by l.order", false, id);
+            List<String> values = hu.getListForIndexing("select l.value from com.trackstudio.model.Longtext l where l.reference=? order by l.order", id);
             return result.append(String.join(",", values)).toString();
         } finally {
             if (r) lockManager.releaseConnection(className);

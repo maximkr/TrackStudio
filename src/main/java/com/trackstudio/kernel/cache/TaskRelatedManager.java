@@ -1237,7 +1237,7 @@ public class TaskRelatedManager {
 		// У олежке при экспорте в XML дергается этот метод, в итоге commit
 		// и пересоздание соединений происходит 2000 раз в секунду
 		// hu.cleanSession();
-		List<MessageCacheItem> list = hu.getList(
+		List<MessageCacheItem> list = hu.getListForIndexing(
 			"select new com.trackstudio.kernel.cache.MessageCacheItem(message.id, message.description, message.time, message.hrs, message.deadline, message.budget, message.task.id, message.submitter.id, message.resolution.id, message.priority.id, message.handler.id, message.handler.user.id, message.handler.prstatus.id, message.mstatus.id, message.longtext.id) from com.trackstudio.model.Message as message where message.task.id=? order by message.time asc",
 			id);
 		msgs.addAll(list);

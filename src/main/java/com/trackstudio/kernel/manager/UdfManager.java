@@ -411,7 +411,7 @@ public class UdfManager extends KernelManager {
             if (modeVal == UdfConstants.UDFSOURCE)
                 throw new GranException("Incorrect mode");
             else if (modeVal == UdfConstants.TASK_ALL)
-                udfvalCacheItems = hu.getList("select new com.trackstudio.kernel.cache.UdfvalCacheItem (udfval.id, udfval.udf.id, udfval.str, udfval.num, udfval.dat, udfval.udflist.id, udfval.longtext.id, udfval.task.id, udfval.user.id) from com.trackstudio.model.Udfval as udfval where udfval.udfsource.task.id=? order by udfval.udf.order", idVal);
+                udfvalCacheItems = hu.getListForIndexing("select new com.trackstudio.kernel.cache.UdfvalCacheItem (udfval.id, udfval.udf.id, udfval.str, udfval.num, udfval.dat, udfval.udflist.id, udfval.longtext.id, udfval.task.id, udfval.user.id) from com.trackstudio.model.Udfval as udfval where udfval.udfsource.task.id=? order by udfval.udf.order", idVal);
             else if (modeVal == UdfConstants.USER_ALL)
                 udfvalCacheItems = hu.getList("select new com.trackstudio.kernel.cache.UdfvalCacheItem (udfval.id, udfval.udf.id, udfval.str, udfval.num, udfval.dat, udfval.udflist.id, udfval.longtext.id, udfval.task.id, udfval.user.id) from com.trackstudio.model.Udfval as udfval where udfval.udfsource.user.id=? order by udfval.udf.order", idVal);
 

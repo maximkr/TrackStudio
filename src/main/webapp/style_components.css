@@ -2121,6 +2121,11 @@ span.expired {
     min-width: 0;
 }
 
+/* Use the full width when no task description section is rendered. */
+.ts-task-layout:not(:has(> .ts-task-main)) > .ts-task-sidebar {
+    grid-column: 1 / -1;
+}
+
 .ts-task-layout.ts-task-layout--single .ts-task-main,
 .ts-task-layout.ts-task-layout--single .ts-task-sidebar,
 .ts-task-layout.ts-task-layout--single .ts-task-layout__full {

@@ -1,0 +1,22 @@
+allprojects {
+    tasks.withType(org.gradle.api.tasks.testing.Test)
+         .configureEach {
+        def actual = System.getProperty(
+            'trackstudio.experimental.indexAutoFlushFix'
+        )
+
+        if (actual != null) {
+            systemProperty(
+                'trackstudio.experimental.indexAutoFlushFix',
+                actual
+            )
+        }
+
+        systemProperty(
+            'trackstudio.test.expectedIndexAutoFlushFix',
+            (project.findProperty(
+                'trackstudioExpectedIndexFix'
+            ) ?: 'false').toString()
+        )
+    }
+}

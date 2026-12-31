@@ -43,6 +43,7 @@ import com.trackstudio.kernel.lock.LockManager;
 import com.trackstudio.model.Attachment;
 import com.trackstudio.startup.Config;
 import com.trackstudio.tools.EggBasket;
+import com.trackstudio.tools.HibernateUtil;
 import com.trackstudio.tools.Pair;
 import com.trackstudio.tools.textfilter.MacrosUtil;
 
@@ -83,24 +84,53 @@ public class IndexManager extends KernelManager implements IndexFields {
      * Конструктор по умолчанию
      */
     private IndexManager() {
+        FSDirectory openedDirectory = null;
+        IndexWriter openedWriter = null;
         try {
             String dir = Config.getInstance().getIndexDir();
+            final File skipFlag = new File(dir, SKIPFLAG);
+            final boolean rebuildIndex = !skipFlag.exists();
             IndexWriterConfig config = new IndexWriterConfig(analyzer);
             LogByteSizeMergePolicy mergePolicy = new LogByteSizeMergePolicy();
             mergePolicy.setMergeFactor(mergeFactor);
             config.setMergePolicy(mergePolicy);
+            config.setOpenMode(rebuildIndex ? IndexWriterConfig.OpenMode.CREATE : IndexWriterConfig.OpenMode.APPEND);
 
-            writer = new IndexWriter(NIOFSDirectory.open(new File(dir).toPath()), config);
-            if (!new File(dir + '/' + SKIPFLAG).exists()) {
+            openedDirectory = NIOFSDirectory.open(new File(dir).toPath());
+            openedWriter = new IndexWriter(openedDirectory, config);
+            writer = openedWriter;
+            if (rebuildIndex) {
                 createIndex();
-                if (!new File(dir + '/' + SKIPFLAG).createNewFile()) {
-                    log.error("Could not create skip flag");
+                if (!skipFlag.createNewFile()) {
+                    throw new IOException("Could not create skip flag");
                 }
             }
             BooleanQuery.setMaxClauseCount(Integer.MAX_VALUE);
             commitExec.scheduleAtFixedRate(() -> {try { writer.commit(); } catch (IOException e) { e.printStackTrace();}}, 60,60, TimeUnit.SECONDS);
 
-        } catch (Exception e) {
+        } catch (Exception | Error e) {
+            try {
+                commitExec.shutdownNow();
+            } catch (Exception | Error cleanupError) {
+                if (cleanupError != e) e.addSuppressed(cleanupError);
+            }
+            if (openedWriter != null) {
+                try {
+                    openedWriter.rollback();
+                } catch (Exception | Error cleanupError) {
+                    if (cleanupError != e) e.addSuppressed(cleanupError);
+                }
+            }
+            if (openedDirectory != null) {
+                try {
+                    openedDirectory.close();
+                } catch (Exception | Error cleanupError) {
+                    if (cleanupError != e) e.addSuppressed(cleanupError);
+                }
+            }
+            if (e instanceof Error) {
+                throw (Error) e;
+            }
             throw new IllegalStateException("Error occurs when TrackStudio tries to init an Index! Details : ", e);
         }
     }
@@ -124,7 +154,12 @@ public class IndexManager extends KernelManager implements IndexFields {
         boolean w = lockManager.acquireConnection(className);
         try {
             Long time = System.currentTimeMillis();
-            indexTasks(writer);
+            HibernateUtil.beginInitialTaskIndexing();
+            try {
+                indexTasks(writer);
+            } finally {
+                HibernateUtil.endInitialTaskIndexing();
+            }
             log.info("index tasks was done");
             indexUsers(writer);
             log.info("index users was done");
@@ -132,6 +167,7 @@ public class IndexManager extends KernelManager implements IndexFields {
             log.info("index attachments was done");
             writer.commit();
             writer.forceMerge(1);
+            writer.commit();
             log.info("Index time: " + String.valueOf(System.currentTimeMillis() - time) + " ms");
         } catch (IOException e) {
             throw new GranException(e);
@@ -148,13 +184,27 @@ public class IndexManager extends KernelManager implements IndexFields {
      */
     private void indexTasks(IndexWriter writer) throws GranException {
         List<TaskRelatedInfo> tree = TaskRelatedManager.getInstance().getCacheContents();
+        final int totalTasks = tree.size();
+        int indexedTasks = 0;
+        final long startNanos = System.nanoTime();
+        log.info("Task indexing started: totalTasks=" + totalTasks);
         for (TaskRelatedInfo tci : tree) {
             try {
                 writer.addDocument(buildTask(tci));
+                indexedTasks++;
+                if (indexedTasks % 1000 == 0 || indexedTasks == totalTasks) {
+                    double elapsedSeconds = Math.max(0.001, (System.nanoTime() - startNanos) / 1_000_000_000.0);
+                    double percentComplete = 100.0 * indexedTasks / totalTasks;
+                    double tasksPerSecond = indexedTasks / elapsedSeconds;
+                    double remainingSeconds = (totalTasks - indexedTasks) / tasksPerSecond;
+                    log.info(String.format(java.util.Locale.ROOT, "Task indexing progress: %d/%d (%.2f%%), elapsed=%.1fs, rate=%.2f tasks/s, remaining=%.1fs", indexedTasks, totalTasks, percentComplete, elapsedSeconds, tasksPerSecond, remainingSeconds));
+                }
             } catch (IOException e) {
                 log.error(String.format("Index crash task id %s", tci.getId()), e);
+                throw new GranException(e);
             }
         }
+        log.info("Task indexing summary: indexed=" + indexedTasks + ", expected=" + totalTasks);
     }
 
     /**
@@ -165,13 +215,19 @@ public class IndexManager extends KernelManager implements IndexFields {
      */
     private void indexUsers(IndexWriter writer) throws GranException {
         List<UserRelatedInfo> tree = UserRelatedManager.getInstance().getCacheContents();
+        final int totalUsers = tree.size();
+        int indexedUsers = 0;
+        log.info("User indexing started: totalUsers=" + totalUsers);
         for (UserRelatedInfo uri : tree) {
             try {
                 writer.addDocument(buildUser(uri));
+                indexedUsers++;
             } catch (IOException e) {
                 log.error("Error", e);
+                throw new GranException(e);
             }
         }
+        log.info("User indexing summary: indexed=" + indexedUsers + ", expected=" + totalUsers);
     }
 
     /**
@@ -182,13 +238,19 @@ public class IndexManager extends KernelManager implements IndexFields {
      */
     private void indexAttachments(IndexWriter writer) throws GranException {
         List<AttachmentCacheItem> collAll = AttachmentManager.getInstance().getAllAttachmentList();
+        final int totalAttachments = collAll.size();
+        int indexedAttachments = 0;
+        log.info("Attachment indexing started: totalAttachments=" + totalAttachments);
         for (AttachmentCacheItem att : collAll) {
             try {
                 writer.addDocument(buildAttachment(att.getId(), att.getName(), att.getDescription()));
+                indexedAttachments++;
             } catch (IOException e) {
                 log.error("Error", e);
+                throw new GranException(e);
             }
         }
+        log.info("Attachment indexing summary: indexed=" + indexedAttachments + ", expected=" + totalAttachments);
     }
 
     /**

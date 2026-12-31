@@ -11,6 +11,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.hibernate.CacheMode;
+import org.hibernate.FlushMode;
 import org.hibernate.Hibernate;
 import org.hibernate.ObjectNotFoundException;
 import org.hibernate.Query;
@@ -65,6 +66,28 @@ import net.jcip.annotations.Immutable;
  */
 @Immutable
 public class HibernateUtil {
+    private static final ThreadLocal<Boolean> initialTaskIndexing = new ThreadLocal<>();
+    private static final ThreadLocal<Session> initialIndexingSession = new ThreadLocal<>();
+    private static final boolean INDEX_AUTOFLUSH_FIX_ENABLED = Boolean.getBoolean("trackstudio.experimental.indexAutoFlushFix");
+
+    public static void beginInitialTaskIndexing() {
+        initialTaskIndexing.set(Boolean.TRUE);
+    }
+
+    public static void endInitialTaskIndexing() {
+        initialTaskIndexing.remove();
+        initialIndexingSession.remove();
+    }
+
+    public static boolean isInitialTaskIndexing() {
+        return INDEX_AUTOFLUSH_FIX_ENABLED && Boolean.TRUE.equals(initialTaskIndexing.get());
+    }
+
+    private static void rejectIndexingWrite() {
+        if (isInitialTaskIndexing()) {
+            throw new IllegalStateException("Database writes are prohibited during experimental task indexing");
+        }
+    }
 
     private static final String className = "HibernateUtil.";
     private static final LockManager lockManager = LockManager.getInstance();
@@ -95,6 +118,19 @@ public class HibernateUtil {
      */
     public List getList(String query, boolean cacheable, Collection collection) throws GranException {
         return createQuery(query, collection, cacheable).list();
+    }
+
+    /** Experimental query optimization for initial task indexing. */
+    public List getListForIndexing(String query, Object... params) throws GranException {
+        if (!isInitialTaskIndexing()) {
+            return getList(query, params);
+        }
+        if (lockManager.getDBSession() == null) {
+            throw new IllegalStateException("Indexing requires an existing database session");
+        }
+        Query q = createQuery(query, Arrays.asList(params), false, true);
+        q.setFlushMode(FlushMode.COMMIT);
+        return q.list();
     }
 
     /**
@@ -129,6 +165,7 @@ public class HibernateUtil {
     }
 
     public int executeDMLListMap(String query, Map<String, String> paramsString, Map<String, Collection> paramsList) throws GranException {
+        rejectIndexingWrite();
         boolean w = lockManager.acquireConnection(className);
         try {
             Session sess = lockManager.getDBSession().getSession();
@@ -153,6 +190,7 @@ public class HibernateUtil {
      * @throws GranException при необходимости
      */
     public String createObject(Object obj) throws GranException {
+        rejectIndexingWrite();
         boolean w = lockManager.acquireConnection(className);
         try {
             Session sess = lockManager.getDBSession().getSession();
@@ -171,6 +209,7 @@ public class HibernateUtil {
      * This method makes flush and then clear the hibernate session
      */
     public void cleanSession() {
+        rejectIndexingWrite();
         lockManager.getDBSession().commit();
     }
 
@@ -182,6 +221,7 @@ public class HibernateUtil {
      * @throws GranException при необходимости
      */
     public List<String> createObjects(List<Object> objs) throws GranException {
+        rejectIndexingWrite();
         boolean w = lockManager.acquireConnection(className);
         try {
             Session sess = lockManager.getDBSession().getSession();
@@ -205,6 +245,7 @@ public class HibernateUtil {
      * @throws GranException при необходимости
      */
     public void updateObject(Object obj) throws GranException {
+        rejectIndexingWrite();
         boolean w = lockManager.acquireConnection(className);
         try {
             Session sess = lockManager.getDBSession().getSession();
@@ -225,6 +266,7 @@ public class HibernateUtil {
      * @throws GranException при необходимости
      */
     public void deleteObject(Class c, String id) throws GranException {
+        rejectIndexingWrite();
         boolean w = lockManager.acquireConnection(className);
         try {
             Session sess = lockManager.getDBSession().getSession();
@@ -288,9 +330,26 @@ public class HibernateUtil {
     }
 
     private Query createQuery(String query, Collection param, boolean cacheable) throws GranException {
+        return createQuery(query, param, cacheable, false);
+    }
+
+    private Query createQuery(String query, Collection param, boolean cacheable, boolean indexingQuery) throws GranException {
         boolean w = lockManager.acquireConnection(className);
         try {
             Session sess = lockManager.getDBSession().getSession();
+            if (indexingQuery && (w || !sess.getTransaction().isActive())) {
+                throw new IllegalStateException("Experimental indexing requires an existing active transaction");
+            }
+            if (indexingQuery) {
+                if (initialIndexingSession.get() == null) {
+                    if (sess.isDirty()) {
+                        throw new IllegalStateException("Experimental indexing requires an initially clean session");
+                    }
+                    initialIndexingSession.set(sess);
+                } else if (initialIndexingSession.get() != sess) {
+                    throw new IllegalStateException("Hibernate session changed during experimental indexing");
+                }
+            }
             Query q = sess.createQuery(convert(query));
             int count = 0;
             for (Object p : param) {
@@ -341,6 +400,7 @@ public class HibernateUtil {
     }
 
     public void executeDML(String query, Object ... params) throws GranException {
+        rejectIndexingWrite();
         boolean w = lockManager.acquireConnection(className);
         try {
             createQuery(query, Arrays.asList(params), false).executeUpdate();
